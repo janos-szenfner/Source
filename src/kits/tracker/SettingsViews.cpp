@@ -407,6 +407,7 @@ WindowsSettingsView::WindowsSettingsView()
 	fSingleWindowBrowseCheckBox(NULL),
 	fShowNavigatorCheckBox(NULL),
 	fShowSidebarCheckBox(NULL),
+	fShowZebraStripesCheckBox(NULL),
 	fOutlineSelectionCheckBox(NULL),
 	fSortFolderNamesFirstCheckBox(NULL),
 	fHideDotFilesCheckBox(NULL),
@@ -416,6 +417,7 @@ WindowsSettingsView::WindowsSettingsView()
 	fSingleWindowBrowse(kDefaultSingleWindowBrowse),
 	fShowNavigator(kDefaultShowNavigator),
 	fShowSidebar(kDefaultShowSidebar),
+	fShowZebraStripes(kDefaultShowZebraStripes),
 	fTransparentSelection(kDefaultTransparentSelection),
 	fSortFolderNamesFirst(kDefaultSortFolderNamesFirst),
 	fHideDotFiles(kDefaultHideDotFiles),
@@ -437,6 +439,10 @@ WindowsSettingsView::WindowsSettingsView()
 	fShowSidebarCheckBox = new BCheckBox("",
 		B_TRANSLATE("Show sidebar"),
 		new BMessage(kShowSidebarChanged));
+
+	fShowZebraStripesCheckBox = new BCheckBox("",
+		B_TRANSLATE("Show zebra stripes"),
+		new BMessage(kShowZebraStripesChanged));
 
 	fOutlineSelectionCheckBox = new BCheckBox("",
 		B_TRANSLATE("Outline selection rectangle only"),
@@ -468,6 +474,7 @@ WindowsSettingsView::WindowsSettingsView()
 		.AddGroup(B_VERTICAL, 0)
 			.Add(fShowNavigatorCheckBox)
 			.Add(fShowSidebarCheckBox)
+			.Add(fShowZebraStripesCheckBox)
 			.SetInsets(spacing * 2, 0, 0, 0)
 			.End()
 		.AddGroup(B_VERTICAL, 0)
@@ -488,6 +495,7 @@ WindowsSettingsView::AttachedToWindow()
 	fSingleWindowBrowseCheckBox->SetTarget(this);
 	fShowNavigatorCheckBox->SetTarget(this);
 	fShowSidebarCheckBox->SetTarget(this);
+	fShowZebraStripesCheckBox->SetTarget(this);
 	fShowFullPathInTitleBarCheckBox->SetTarget(this);
 	fOutlineSelectionCheckBox->SetTarget(this);
 	fSortFolderNamesFirstCheckBox->SetTarget(this);
@@ -539,6 +547,12 @@ WindowsSettingsView::MessageReceived(BMessage* message)
 		case kShowSidebarChanged:
 			settings.SetShowSidebar(fShowSidebarCheckBox->Value() == 1);
 			tracker->SendNotices(kShowSidebarChanged);
+			Window()->PostMessage(kSettingsContentsModified);
+			break;
+
+		case kShowZebraStripesChanged:
+			settings.SetShowZebraStripes(fShowZebraStripesCheckBox->Value() == 1);
+			tracker->SendNotices(kShowZebraStripesChanged);
 			Window()->PostMessage(kSettingsContentsModified);
 			break;
 
@@ -638,6 +652,11 @@ WindowsSettingsView::SetDefaults()
 		tracker->SendNotices(kShowSidebarChanged);
 	}
 
+	if (settings.ShowZebraStripes() != kDefaultShowZebraStripes) {
+		settings.SetShowZebraStripes(kDefaultShowZebraStripes);
+		tracker->SendNotices(kShowZebraStripesChanged);
+	}
+
 	if (settings.TransparentSelection() != kDefaultTransparentSelection) {
 		settings.SetTransparentSelection(kDefaultTransparentSelection);
 		send_bool_notices(kTransparentSelectionChanged,
@@ -713,6 +732,11 @@ WindowsSettingsView::Revert()
 		tracker->SendNotices(kShowSidebarChanged);
 	}
 
+	if (settings.ShowZebraStripes() != fShowZebraStripes) {
+		settings.SetShowZebraStripes(fShowZebraStripes);
+		tracker->SendNotices(kShowZebraStripesChanged);
+	}
+
 	if (settings.ShowNavigator() != fShowNavigator) {
 		settings.SetShowNavigator(fShowNavigator);
 		tracker->SendNotices(kShowNavigatorChanged);
@@ -763,6 +787,7 @@ WindowsSettingsView::ShowCurrentSettings()
 	fShowNavigatorCheckBox->SetEnabled(settings.SingleWindowBrowse());
 	fShowNavigatorCheckBox->SetValue(settings.ShowNavigator());
 	fShowSidebarCheckBox->SetValue(settings.ShowSidebar());
+	fShowZebraStripesCheckBox->SetValue(settings.ShowZebraStripes());
 	fOutlineSelectionCheckBox->SetValue(settings.TransparentSelection()
 		? B_CONTROL_OFF : B_CONTROL_ON);
 	fSortFolderNamesFirstCheckBox->SetValue(settings.SortFolderNamesFirst());
@@ -782,6 +807,7 @@ WindowsSettingsView::RecordRevertSettings()
 	fSingleWindowBrowse = settings.SingleWindowBrowse();
 	fShowNavigator = settings.ShowNavigator();
 	fShowSidebar = settings.ShowSidebar();
+	fShowZebraStripes = settings.ShowZebraStripes();
 	fTransparentSelection = settings.TransparentSelection();
 	fSortFolderNamesFirst = settings.SortFolderNamesFirst();
 	fHideDotFiles = settings.HideDotFiles();
@@ -799,6 +825,7 @@ WindowsSettingsView::IsRevertable() const
 		|| fSingleWindowBrowse != settings.SingleWindowBrowse()
 		|| fShowNavigator != settings.ShowNavigator()
 		|| fShowSidebar != settings.ShowSidebar()
+		|| fShowZebraStripes != settings.ShowZebraStripes()
 		|| fTransparentSelection != settings.TransparentSelection()
 		|| fSortFolderNamesFirst != settings.SortFolderNamesFirst()
 		|| fHideDotFiles != settings.HideDotFiles()

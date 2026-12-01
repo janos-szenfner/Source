@@ -928,6 +928,7 @@ BPoseView::DetachedFromWindow()
 		tracker->StopWatching(this, kSortFolderNamesFirstChanged);
 		tracker->StopWatching(this, kHideDotFilesChanged);
 		tracker->StopWatching(this, kTypeAheadFilteringChanged);
+		tracker->StopWatching(this, kShowZebraStripesChanged);
 		tracker->Unlock();
 	}
 
@@ -1027,6 +1028,7 @@ BPoseView::AttachedToWindow()
 		tracker->StartWatching(this, kSortFolderNamesFirstChanged);
 		tracker->StartWatching(this, kHideDotFilesChanged);
 		tracker->StartWatching(this, kTypeAheadFilteringChanged);
+		tracker->StartWatching(this, kShowZebraStripesChanged);
 		tracker->Unlock();
 	}
 
@@ -1942,6 +1944,14 @@ BPoseView::FinishPendingScroll(float &listViewScrollBy, BRect srcRect)
 	if (listViewScrollBy == 0.0)
 		return;
 
+	if (_ZebraStripingActive()) {
+		// copying bits would carry the stripes of the wrong rows along:
+		// a row's stripe is a function of its index, not its pixels
+		listViewScrollBy = 0;
+		SynchronousUpdate(srcRect);
+		return;
+	}
+
 	// copy top contents to bottom and
 	// redraw from top to top of part that could be copied
 
@@ -2039,13 +2049,24 @@ BPoseView::AddPoseToList(PoseList* list, bool visibleList, bool insertionSort,
 
 						fMimeTypeListIsDirty = true;
 						addedItem = true;
-						if (srcRect.IsValid()) {
+						if (srcRect.IsValid() && !_ZebraStripingActive()) {
 							// Slide the already drawn bits down.
+							// (not with zebra striping: the shift is one row
+							// high, so every copied row would show the wrong
+							// stripe)
 							CopyBits(srcRect, destRect);
 							// Shrink the srcRect down to the just the part that
 							// needs to be redrawn.
 							srcRect.bottom = destRect.top;
 							SynchronousUpdate(srcRect);
+						} else if (srcRect.IsValid()) {
+							// repaint everything below the insertion, across
+							// the full width so the stripes past the columns
+							// go too
+							BRect repaint(srcRect);
+							repaint.bottom = destRect.bottom;
+							repaint.right = Bounds().right;
+							SynchronousUpdate(repaint);
 						} else {
 							// This is probably the bottom of the view or just
 							// got scrolled into view.
@@ -2280,6 +2301,15 @@ BPoseView::InsertPoseAfter(BPose* pose, int32* index, int32 orientation, BRect* 
 	srcRect = srcRect & bounds;
 	BRect destRect(srcRect);
 	destRect.OffsetBy(0, fListElemHeight);
+
+	if (_ZebraStripingActive()) {
+		// copying would shift rows by exactly one row height, flipping
+		// the stripe parity of everything below: repaint it instead,
+		// full width so the stripes past the columns keep in step
+		srcRect.right = bounds.right;
+		*invalidRect = srcRect;
+		return;
+	}
 
 	if (srcRect.Intersects(bounds) || destRect.Intersects(bounds))
 		CopyBits(srcRect, destRect);
@@ -2864,6 +2894,12 @@ BPoseView::MessageReceived(BMessage* message)
 						}
 						break;
 					}
+
+					case kShowZebraStripesChanged:
+						// stripes appear in or vanish from every row: the
+						// whole list repaints either way
+						Invalidate();
+						break;
 				}
 			}
 			break;
@@ -3398,7 +3434,7 @@ BPoseView::SetPosesClipboardMode(uint32 clipboardMode)
 			BPose* pose = poseList->ItemAt(index);
 			if (pose->ClipboardMode() != clipboardMode) {
 				pose->SetClipboardMode(clipboardMode);
-				Invalidate(pose->CalcRect(loc, this, false));
+				_InvalidatePoseRow(pose->CalcRect(loc, this, false));
 			}
 			loc.y += fListElemHeight;
 		}
@@ -3463,7 +3499,7 @@ BPoseView::UpdatePosesClipboardModeFromClipboard(BMessage* clipboardReport)
 					if (pose != NULL) {
 						loc.y = foundNodeIndex * fListElemHeight;
 						if (loc.y <= bounds.bottom && loc.y >= bounds.top)
-							Invalidate(pose->CalcRect(loc, this, false));
+							_InvalidatePoseRow(pose->CalcRect(loc, this, false));
 					}
 				} else {
 					BRect poseRect(pose->CalcRect(this));
@@ -4386,7 +4422,7 @@ BPoseView::AddPoseToSelection(BPose* pose, int32 index, bool scrollIntoView)
 		fSelectionList->AddItem(pose);
 
 		BRect poseRect = CalcPoseRect(pose, index);
-		Invalidate(poseRect);
+		_InvalidatePoseRow(poseRect);
 
 		if (scrollIntoView)
 			ScrollIntoView(poseRect);
@@ -4420,7 +4456,7 @@ BPoseView::RemovePoseFromSelection(BPose* pose)
 		BPoint loc(0, 0);
 		for (int32 index = 0; index < poseCount; index++) {
 			if (pose == poseList->ItemAt(index)) {
-				Invalidate(pose->CalcRect(loc, this));
+				_InvalidatePoseRow(pose->CalcRect(loc, this));
 				break;
 			}
 			loc.y += fListElemHeight;
@@ -9136,7 +9172,7 @@ BPoseView::ClearSelection()
 				BPose* pose = poseList->ItemAt(index);
 				if (pose->IsSelected()) {
 					pose->Select(false);
-					Invalidate(pose->CalcRect(loc, this, false));
+					_InvalidatePoseRow(pose->CalcRect(loc, this, false));
 				}
 
 				loc.y += fListElemHeight;
@@ -9204,7 +9240,7 @@ BPoseView::ShowSelection(bool show)
 					if (!fShowSelectionWhenInactive)
 						pose->Select(show);
 
-					Invalidate(pose->CalcRect(loc, this, false));
+					_InvalidatePoseRow(pose->CalcRect(loc, this, false));
 				}
 			}
 
@@ -9266,7 +9302,8 @@ BPoseView::AddRemovePoseFromSelection(BPose* pose, int32 index, bool select)
 
 	// update display
 	if (ViewMode() == kListMode)
-		Invalidate(pose->CalcRect(BPoint(0, index * fListElemHeight), this, false));
+		_InvalidatePoseRow(
+			pose->CalcRect(BPoint(0, index * fListElemHeight), this, false));
 	else
 		Invalidate(pose->CalcRect(this));
 
@@ -9629,6 +9666,28 @@ BPoseView::SynchronousUpdate(BRect updateRect, bool clip)
 
 
 void
+BPoseView::_InvalidatePoseRow(const BRect& poseRect)
+{
+	// the stripe spans the full width of the view, past the end of the
+	// columns, so a row whose stripe state changes must be repainted
+	// across all of it. when striping is off the pose rectangle is all
+	// that can change
+	BRect rect(poseRect);
+	if (_ZebraStripingActive())
+		rect.right = Bounds().right;
+	Invalidate(rect);
+}
+
+
+bool
+BPoseView::_ZebraStripingActive() const
+{
+	return TrackerSettings().ShowZebraStripes() && !IsDesktopView()
+		&& ViewMode() == kListMode;
+}
+
+
+void
 BPoseView::DrawViewCommon(const BRect& updateRect)
 {
 	const PoseList* poseList = CurrentPoseList();
@@ -9641,6 +9700,8 @@ BPoseView::DrawViewCommon(const BRect& updateRect)
 		if (startIndex < 0)
 			startIndex = 0;
 
+		// zebra striping: rows alternate between the normal background
+		// and a slightly tinted variant, like the macOS Finder list view
 		BPoint location(0, startIndex * fListElemHeight);
 		for (int32 index = startIndex; index < poseCount; index++) {
 			pose = poseList->ItemAt(index);
@@ -9648,8 +9709,38 @@ BPoseView::DrawViewCommon(const BRect& updateRect)
 				break;
 
 			poseRect = pose->CalcRect(location, this, false);
-			if (updateRect.Intersects(poseRect))
-				pose->Draw(poseRect, updateRect, this, true);
+			if (updateRect.Intersects(poseRect)) {
+				// the stripe is skipped only where the selection
+				// highlight is actually drawn over it: an inactive
+				// window without show-selection-when-inactive draws no
+				// highlight, and dropping the stripe there too would
+				// break the alternating pattern
+				bool highlightVisible = pose->IsSelected()
+					&& ((Window() != NULL && Window()->IsActive())
+						|| fShowSelectionWhenInactive);
+				if (_ZebraStripingActive()
+					&& (index % 2 != 0) && !highlightVisible) {
+					// paint the zebra stripe under the row; the pose draws
+					// its text with the low color over most of the row,
+					// so the stripe is applied after drawing instead.
+					// selected rows are excepted: darkening the selection
+					// highlight would misread as a different state
+					pose->Draw(poseRect, updateRect, this, true);
+					BRect rowRect(poseRect);
+					rowRect.right = Bounds().right;
+					PushState();
+					SetDrawingMode(B_OP_ALPHA);
+					SetBlendingMode(B_CONSTANT_ALPHA, B_ALPHA_COMPOSITE);
+					// translucent black: imperceptible over dark text,
+					// subtly darkens the light row background
+					rgb_color stripe = make_color(0, 0, 0, 18);
+					SetHighColor(stripe);
+					FillRect(rowRect & updateRect, B_SOLID_HIGH);
+					PopState();
+				} else {
+					pose->Draw(poseRect, updateRect, this, true);
+				}
+			}
 
 			location.y += fListElemHeight;
 			if (location.y >= updateRect.bottom)
@@ -9747,6 +9838,14 @@ BPoseView::CloseGapInList(BRect* invalidRect)
 {
 	(*invalidRect).bottom = Extent().bottom + fListElemHeight;
 	BRect bounds(Bounds());
+
+	if (_ZebraStripingActive()) {
+		// copying rows up by one row height would flip the stripe
+		// parity of every copied row; repaint the tail instead, full
+		// width so the stripes past the columns keep in step
+		(*invalidRect).right = bounds.right;
+		return;
+	}
 
 	if (bounds.Intersects(*invalidRect)) {
 		BRect destRect(*invalidRect);

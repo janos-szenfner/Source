@@ -693,6 +693,8 @@ protected:
 
 private:
 	void DrawOpenAnimation(BRect);
+	void _InvalidatePoseRow(const BRect& poseRect);
+	bool _ZebraStripingActive() const;
 
 	void MoveSelectionOrEntryToTrash(const entry_ref* ref, bool selectNext);
 
