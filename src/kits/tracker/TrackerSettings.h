@@ -110,6 +110,8 @@ public:
 	void SetShowSidebar(bool);
 	bool ShowZebraStripes();
 	void SetShowZebraStripes(bool);
+	bool ShowBreadcrumbBar();
+	void SetShowBreadcrumbBar(bool);
 
 	void RecentCounts(int32* applications, int32* documents,
 		int32* folders);

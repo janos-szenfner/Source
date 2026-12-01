@@ -73,6 +73,7 @@ private:
 	BooleanValueSetting* fShowNavigator;
 	BooleanValueSetting* fShowSidebar;
 	BooleanValueSetting* fShowZebraStripes;
+	BooleanValueSetting* fShowBreadcrumbBar;
 	BooleanValueSetting* fShowSelectionWhenInactive;
 	BooleanValueSetting* fTransparentSelection;
 	BooleanValueSetting* fSortFolderNamesFirst;
@@ -137,6 +138,7 @@ TTrackerState::TTrackerState()
 	fShowNavigator(NULL),
 	fShowSidebar(NULL),
 	fShowZebraStripes(NULL),
+	fShowBreadcrumbBar(NULL),
 	fShowSelectionWhenInactive(NULL),
 	fTransparentSelection(NULL),
 	fSortFolderNamesFirst(NULL),
@@ -169,6 +171,7 @@ TTrackerState::TTrackerState(const TTrackerState&)
 	fShowNavigator(NULL),
 	fShowSidebar(NULL),
 	fShowZebraStripes(NULL),
+	fShowBreadcrumbBar(NULL),
 	fShowSelectionWhenInactive(NULL),
 	fTransparentSelection(NULL),
 	fSortFolderNamesFirst(NULL),
@@ -233,6 +236,7 @@ TTrackerState::LoadSettingsIfNeeded()
 	Add(fShowNavigator = new BooleanValueSetting("ShowNavigator", kDefaultShowNavigator));
 	Add(fShowSidebar = new BooleanValueSetting("ShowSidebar", kDefaultShowSidebar));
 	Add(fShowZebraStripes = new BooleanValueSetting("ShowZebraStripes", kDefaultShowZebraStripes));
+	Add(fShowBreadcrumbBar = new BooleanValueSetting("ShowBreadcrumbBar", kDefaultShowBreadcrumbBar));
 	Add(fTransparentSelection
 		= new BooleanValueSetting("TransparentSelection", kDefaultTransparentSelection));
 	Add(fSortFolderNamesFirst
@@ -569,6 +573,22 @@ TrackerSettings::SetShowZebraStripes(bool enabled)
 {
 	gTrackerState.fShowZebraStripes->SetValue(enabled);
 }
+
+
+bool
+TrackerSettings::ShowBreadcrumbBar()
+{
+	return gTrackerState.fShowBreadcrumbBar->Value();
+}
+
+
+void
+TrackerSettings::SetShowBreadcrumbBar(bool enabled)
+{
+	gTrackerState.fShowBreadcrumbBar->SetValue(enabled);
+}
+
+
 
 
 void
