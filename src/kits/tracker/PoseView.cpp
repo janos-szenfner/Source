@@ -8661,7 +8661,7 @@ BPoseView::OpenSelection(BPose* clickedPose, int32* index)
 	TrackerSettings settings;
 
 	// get first selected pose in selection if none was clicked
-	if (settings.SingleWindowBrowse()
+	if (settings.SingleWindowBrowseActive()
 		&& !singleWindowBrowsePose
 		&& CountSelected() == 1
 		&& !IsFilePanel()) {
@@ -8669,7 +8669,7 @@ BPoseView::OpenSelection(BPose* clickedPose, int32* index)
 	}
 
 	// check if we can use the single window mode
-	if (settings.SingleWindowBrowse() && !IsDesktopView() && !IsFilePanel()
+	if (settings.SingleWindowBrowseActive() && !IsDesktopView() && !IsFilePanel()
 		&& (modifiers() & B_OPTION_KEY) == 0 && TargetModel()->IsDirectory()
 		&& singleWindowBrowsePose && singleWindowBrowsePose->ResolvedModel()
 		&& singleWindowBrowsePose->ResolvedModel()->IsDirectory()) {
@@ -8707,7 +8707,7 @@ BPoseView::OpenSelectionCommon(BPose* clickedPose, int32* poseIndex, bool openWi
 		// close parent window if option down and we're not the desktop
 		// and we're not in single window mode
 		if (dynamic_cast<TTracker*>(be_app) == NULL || (modifiers() & B_OPTION_KEY) == 0
-			|| IsFilePanel() || IsDesktopView() || TrackerSettings().SingleWindowBrowse()) {
+			|| IsFilePanel() || IsDesktopView() || TrackerSettings().SingleWindowBrowseActive()) {
 			continue;
 		}
 
@@ -8933,6 +8933,9 @@ BPoseView::SwitchDir(const entry_ref* newDirRef, AttributeStreamNode* node)
 		ResetOrigin();
 		ResetPosePlacementHint();
 	}
+
+	if (ViewMode() != oldMode && ContainerWindow() != NULL)
+		ContainerWindow()->ViewModeChanged(oldMode, ViewMode());
 
 	StartWatching();
 
