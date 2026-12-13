@@ -1587,9 +1587,13 @@ ipv6_send_routed_data(net_protocol* _protocol, struct net_route* route,
 
 	uint32 flowinfo = 0;
 		// TODO: fill in the flow id from somewhere
-	if (protocol) {
+	uint8 serviceType = protocol ? protocol->service_type : 0;
+	if ((buffer->buffer_flags & NET_BUFFER_MARK_ECT) != 0)
+		serviceType = (serviceType & ~0x03) | 0x02;
+		// ECN field set to ECT(0) (RFC 3168)
+	if (serviceType != 0) {
 		// fill in traffic class
-		flowinfo |= htonl(protocol->service_type << 20);
+		flowinfo |= htonl(serviceType << 20);
 	}
 	// set lower 28 bits
 	header->ip6_flow = htonl(flowinfo) & IPV6_FLOWINFO_MASK;
@@ -1787,6 +1791,9 @@ ipv6_receive_data(net_buffer* buffer)
 		// copy over special address types (MSG_BCAST or MSG_MCAST):
 		buffer->msg_flags |= matchedAddressType;
 	}
+
+	if (((ntohl(header.header.ip6_flow) >> 20) & 0x03) == 0x03)
+		buffer->buffer_flags |= NET_BUFFER_CONGESTION_EXPERIENCED;
 
 	// set net_buffer's source/destination address
 	fill_sockaddr_in6((struct sockaddr_in6*)buffer->source, header.Src());

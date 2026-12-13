@@ -336,8 +336,17 @@ enum {
 	FLAG_DELETING				= 0x2000,
 	FLAG_POLICY_PENDING			= 0x4000,
 		// connect()'s SYN waits for the connection policy to decide
-	FLAG_AUTO_SEND_BUFFER_SIZE	= 0x8000
+	FLAG_AUTO_SEND_BUFFER_SIZE	= 0x8000,
 		// the send buffer grows with the connection (no SO_SNDBUF set)
+	FLAG_ECN_ENABLED			= 0x10000,
+		// negotiate ECN on connect(); cleared when a SYN retransmission
+		// suggests the path cannot cope with the ECN-setup flags
+	FLAG_ECN_NEGOTIATED			= 0x20000,
+		// the handshake established an ECN-capable connection (RFC 3168)
+	FLAG_ECN_ECHO				= 0x40000,
+		// congestion was signalled to us; echo ECE until the peer sends CWR
+	FLAG_ECN_CWR				= 0x80000
+		// we reacted to congestion; owe the peer a CWR on new data
 };
 
 static const size_t kMaxAutoSendBufferSize = 4 * 1024 * 1024;
@@ -466,8 +475,9 @@ TCPEndpoint::TCPEndpoint(net_socket* socket)
 	fSendSizingTimestamp(0),
 	fCongestionWindow(0),
 	fSlowStartThreshold(0),
+	fEcnReactionSequence(0),
 	fState(CLOSED),
-	fFlags(FLAG_OPTION_WINDOW_SCALE | FLAG_OPTION_TIMESTAMP
+	fFlags(FLAG_OPTION_WINDOW_SCALE | FLAG_OPTION_TIMESTAMP | FLAG_ECN_ENABLED
 		| FLAG_OPTION_SACK_PERMITTED | FLAG_AUTO_RECEIVE_BUFFER_SIZE
 		| FLAG_AUTO_SEND_BUFFER_SIZE)
 {
@@ -1754,6 +1764,14 @@ TCPEndpoint::_Spawn(TCPEndpoint* parent, tcp_segment_header& segment,
 
 	_PrepareReceivePath(segment);
 
+	if ((segment.flags & (TCP_FLAG_CONGESTION_NOTIFICATION_ECHO
+			| TCP_FLAG_CONGESTION_WINDOW_REDUCED))
+			== (TCP_FLAG_CONGESTION_NOTIFICATION_ECHO
+				| TCP_FLAG_CONGESTION_WINDOW_REDUCED)) {
+		// the peer requests an ECN-capable connection (RFC 3168 6.1.1)
+		fFlags |= FLAG_ECN_NEGOTIATED;
+	}
+
 	// send SYN+ACK
 	status_t status = _SendAcknowledge();
 
@@ -1861,6 +1879,13 @@ TCPEndpoint::_SynchronizeSentReceive(tcp_segment_header &segment,
 		fSendUnacknowledged = segment.acknowledge;
 	_PrepareReceivePath(segment);
 
+	if ((fFlags & FLAG_ECN_ENABLED) != 0
+		&& (segment.flags & TCP_FLAG_ACKNOWLEDGE) != 0
+		&& (segment.flags & TCP_FLAG_CONGESTION_NOTIFICATION_ECHO) != 0) {
+		// the SYN-ACK agrees to an ECN-capable connection (RFC 3168 6.1.1)
+		fFlags |= FLAG_ECN_NEGOTIATED;
+	}
+
 	if (segment.flags & TCP_FLAG_ACKNOWLEDGE) {
 		_MarkEstablished();
 	} else {
@@ -1896,6 +1921,35 @@ TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 
 	uint32 advertisedWindow = segment.AdvertisedWindow(fSendWindowShift);
 	size_t segmentLength = buffer->size;
+
+	if ((fFlags & FLAG_ECN_NEGOTIATED) != 0) {
+		// the peer acknowledges our congestion response: stop echoing
+		if ((segment.flags & TCP_FLAG_CONGESTION_WINDOW_REDUCED) != 0)
+			fFlags &= ~FLAG_ECN_ECHO;
+
+		if ((buffer->buffer_flags & NET_BUFFER_CONGESTION_EXPERIENCED) != 0) {
+			// data we received was marked by a congested router: echo the
+			// indication back to the sender until it answers with CWR
+			fFlags |= FLAG_ECN_ECHO;
+		}
+
+		if ((segment.flags & TCP_FLAG_CONGESTION_NOTIFICATION_ECHO) != 0
+			&& fSendUnacknowledged >= fEcnReactionSequence) {
+			// the peer echoes congestion on data we sent: react like for a
+			// loss indication, but at most once per window of data — the
+			// echo persists until our CWR, so without the guard every ACK
+			// would halve the window again
+			uint32 flightSize = (fSendMax - fSendUnacknowledged).Number();
+			fSlowStartThreshold = max_c(flightSize / 2,
+				2 * fSendMaxSegmentSize);
+			if (fCongestionWindow > fSlowStartThreshold)
+				fCongestionWindow = fSlowStartThreshold;
+			fEcnReactionSequence = fSendMax;
+			fFlags |= FLAG_ECN_CWR;
+			TRACE("Receive(): ECN congestion echo, window reduced to %"
+				B_PRIu32, fCongestionWindow);
+		}
+	}
 
 	// First, handle the most common case for uni-directional data transfer
 	// (known as header prediction - the segment must not change the window,
@@ -2380,10 +2434,17 @@ TCPEndpoint::_PrepareSendSegment()
 
 		case SYNCHRONIZE_SENT:
 			flags = TCP_FLAG_SYNCHRONIZE;
+			if ((fFlags & FLAG_ECN_ENABLED) != 0) {
+				// request an ECN-capable connection (RFC 3168 6.1.1)
+				flags |= TCP_FLAG_CONGESTION_NOTIFICATION_ECHO
+					| TCP_FLAG_CONGESTION_WINDOW_REDUCED;
+			}
 			break;
 
 		case SYNCHRONIZE_RECEIVED:
 			flags = TCP_FLAG_SYNCHRONIZE | TCP_FLAG_ACKNOWLEDGE;
+			if ((fFlags & FLAG_ECN_NEGOTIATED) != 0)
+				flags |= TCP_FLAG_CONGESTION_NOTIFICATION_ECHO;
 			break;
 
 		case ESTABLISHED:
@@ -2398,6 +2459,12 @@ TCPEndpoint::_PrepareSendSegment()
 		default:
 			break;
 	}
+
+	// echo congestion indications back to the sender until it acknowledges
+	// the reduction with CWR — but never on a SYN, where the bit is part of
+	// the ECN negotiation instead of the echo
+	if ((fFlags & FLAG_ECN_ECHO) != 0 && (flags & TCP_FLAG_SYNCHRONIZE) == 0)
+		flags |= TCP_FLAG_CONGESTION_NOTIFICATION_ECHO;
 
 	tcp_segment_header segment(flags);
 
@@ -2478,6 +2545,18 @@ TCPEndpoint::_PrepareAndSend(tcp_segment_header& segment, net_buffer* buffer,
 		fSendQueue.LastSequence()));
 
 	PROBE(buffer, sendWindow);
+
+	if ((fFlags & FLAG_ECN_NEGOTIATED) != 0 && buffer->size > 0 && !isRetransmit) {
+		// RFC 3168: only data packets are marked ECT(0), and retransmissions
+		// never are — a forged congestion indication on a retransmission
+		// would be an attack vector with no robustness benefit
+		buffer->buffer_flags |= NET_BUFFER_MARK_ECT;
+		if ((fFlags & FLAG_ECN_CWR) != 0) {
+			// the first new data segment after the reduction carries CWR
+			segment.flags |= TCP_FLAG_CONGESTION_WINDOW_REDUCED;
+			fFlags &= ~FLAG_ECN_CWR;
+		}
+	}
 
 	status_t status = add_tcp_header(AddressModule(), segment, buffer);
 	if (status != B_OK) {
@@ -3039,6 +3118,10 @@ TCPEndpoint::_Retransmit()
 
 	fSendNext = fSendUnacknowledged;
 	if (fState == SYNCHRONIZE_SENT) {
+		if (fRetransmitInitialCount > 0)
+			fFlags &= ~FLAG_ECN_ENABLED;
+			// the first unanswered SYN may have been dropped by a middlebox
+			// that cannot cope with the ECN-setup flags — retry without
 		if (_SendAcknowledge() == B_OK)
 			fRetransmitInitialCount++;
 		gStackModule->set_timer(&fRetransmitTimer, fRetransmitTimeout);

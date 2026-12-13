@@ -199,6 +199,9 @@ private:
 
 	uint32			fCongestionWindow;
 	uint32			fSlowStartThreshold;
+	tcp_sequence	fEcnReactionSequence;
+		// end of the window a congestion reaction happened for; a further
+		// congestion indication is honored only once this is acknowledged
 
 	tcp_state		fState;
 	uint32			fFlags;

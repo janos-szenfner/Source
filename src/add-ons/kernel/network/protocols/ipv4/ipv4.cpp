@@ -1773,6 +1773,9 @@ ipv4_send_routed_data(net_protocol* _protocol, struct net_route* route,
 		header->version = IPV4_VERSION;
 		header->header_length = sizeof(ipv4_header) / 4;
 		header->service_type = protocol ? protocol->service_type : 0;
+		if ((buffer->buffer_flags & NET_BUFFER_MARK_ECT) != 0)
+			header->service_type = (header->service_type & ~0x03) | 0x02;
+			// ECN field set to ECT(0) (RFC 3168)
 		header->total_length = htons(buffer->size);
 		header->id = htons(atomic_add(&sPacketID, 1));
 		header->fragment_offset = 0;
@@ -2050,6 +2053,9 @@ ipv4_receive_data(net_buffer* buffer)
 			buffer->msg_flags |= matchedAddressType;
 		}
 	}
+
+	if ((header.service_type & 0x03) == 0x03)
+		buffer->buffer_flags |= NET_BUFFER_CONGESTION_EXPERIENCED;
 
 	if (is_invalid_source_address(header.source, buffer, wasLocallyDelivered)) {
 		TRACE("  ipv4_receive_data(): invalid source address %x",
