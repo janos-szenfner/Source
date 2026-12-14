@@ -57,6 +57,7 @@ public:
 			status_t	SetOption(int option, const void* value, int length);
 
 			tcp_state	State() const { return fState; }
+			bool		IsECNEnabled() const;
 			bool		IsBound() const;
 			bool		IsLocal() const;
 
