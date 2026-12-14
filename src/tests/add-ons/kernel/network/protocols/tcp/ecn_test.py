@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run the ECN input-processing block of TCPEndpoint::_Receive() from
-TCPEndpoint.cpp: a received CE mark echoes back until CWR, an echoed ECE
-reduces the congestion window at most once per window of data, and a CWR
-stops the echo."""
+"""Run TCPEndpoint::_ProcessECN() from TCPEndpoint.cpp: a received CE mark
+echoes back until CWR, an echoed ECE reduces the congestion window at most
+once per window of data, and ECE is ignored when the segment does not carry
+a valid acknowledgement."""
 from pathlib import Path
 import os
 import subprocess
@@ -13,10 +13,10 @@ root = (Path(os.environ['SOURCE_ROOT']) if 'SOURCE_ROOT' in os.environ
         else Path(__file__).resolve().parents[7])
 source = (root / 'src/add-ons/kernel/network/protocols/tcp/'
         'TCPEndpoint.cpp').read_text()
-receive = source.index('\nTCPEndpoint::_Receive(')
-start = source.index('\tif ((fFlags & FLAG_ECN_NEGOTIATED) != 0) {', receive)
-end = source.index('\n\t// First, handle the most common case', start)
-part = source[start:end]
+start = source.index('void\nTCPEndpoint::_ProcessECN(')
+function = source[start:source.index('\n}\n', start) + 3]
+function = function.replace('void\nTCPEndpoint::_ProcessECN(',
+        'void\nrun(', 1)
 
 fixture = r'''
 #include <assert.h>
@@ -49,20 +49,23 @@ public:
 	tcp_sequence operator-(const tcp_sequence& other) const {
 		return tcp_sequence(fNumber - other.fNumber);
 	}
-	bool operator>=(const tcp_sequence& other) const {
-		return (int32)(fNumber - other.fNumber) >= 0;
-	}
 	uint32 Number() const { return fNumber; }
 private:
 	uint32 fNumber;
 };
+
+static inline bool
+operator<(tcp_sequence a, tcp_sequence b)
+{
+	return (int32)(a.Number() - b.Number()) < 0;
+}
 
 struct tcp_segment_header {
 	uint8 flags = 0;
 };
 
 struct net_buffer {
-	uint16 buffer_flags = 0;
+	uint32 buffer_flags = 0;
 };
 
 struct Endpoint {
@@ -74,9 +77,7 @@ struct Endpoint {
 	tcp_sequence fSendMax;
 	tcp_sequence fEcnReactionSequence;
 
-	void run(tcp_segment_header& segment, net_buffer* buffer) {
-''' + part.replace('if ((fFlags', 'if ((this->fFlags').replace('\n\t\tf', '\n\t\tthis->f').replace('\n\t\t\tf', '\n\t\t\tthis->f').replace('\n\t\t\t\tf', '\n\t\t\t\tthis->f').replace('(fSendMax', '(this->fSendMax').replace('= fSendMax', '= this->fSendMax') + r'''
-	}
+''' + function + r'''
 };
 '''
 
@@ -89,18 +90,19 @@ main()
 	Endpoint ep;
 	ep.fSendUnacknowledged = tcp_sequence(1000);
 	ep.fSendMax = tcp_sequence(20000);
+	ep.fEcnReactionSequence = tcp_sequence(1000);
 
 	// a CWR stops the echo and nothing else happens
 	ep.fFlags |= FLAG_ECN_ECHO;
 	segment.flags = TCP_FLAG_CONGESTION_WINDOW_REDUCED;
-	ep.run(segment, &buffer);
+	ep.run(segment, &buffer, true);
 	assert((ep.fFlags & FLAG_ECN_ECHO) == 0);
 	assert(ep.fCongestionWindow == 16000);
 
 	// a CE mark on received data arms the echo but does not reduce
 	buffer.buffer_flags = NET_BUFFER_CONGESTION_EXPERIENCED;
 	segment.flags = 0;
-	ep.run(segment, &buffer);
+	ep.run(segment, &buffer, true);
 	assert((ep.fFlags & FLAG_ECN_ECHO) != 0);
 	assert(ep.fCongestionWindow == 16000);
 
@@ -108,7 +110,7 @@ main()
 	// ssthresh becomes 9500, cwnd follows down from 16000
 	segment.flags = TCP_FLAG_CONGESTION_NOTIFICATION_ECHO;
 	ep.fFlags &= ~FLAG_ECN_CWR;
-	ep.run(segment, &buffer);
+	ep.run(segment, &buffer, true);
 	assert(ep.fSlowStartThreshold == 9500);
 	assert(ep.fCongestionWindow == 9500);
 	assert((ep.fFlags & FLAG_ECN_CWR) != 0);
@@ -116,23 +118,38 @@ main()
 
 	// further echoes within the same window do not reduce again
 	uint32 before = ep.fCongestionWindow;
-	ep.run(segment, &buffer);
+	ep.run(segment, &buffer, true);
+	assert(ep.fCongestionWindow == before);
+
+	// without a valid acknowledgement the echo is not a congestion signal
+	ep.fSendUnacknowledged = tcp_sequence(20000);
+	ep.fSendMax = tcp_sequence(22000);
+	before = ep.fCongestionWindow;
+	ep.run(segment, &buffer, false);
 	assert(ep.fCongestionWindow == before);
 
 	// once the reaction window is acknowledged, a new echo reacts again:
 	// flight is now 2000, ssthresh bottoms out at 2 MSS
-	ep.fSendUnacknowledged = tcp_sequence(20000);
-	ep.fSendMax = tcp_sequence(22000);
-	ep.run(segment, &buffer);
+	ep.run(segment, &buffer, true);
 	assert(ep.fSlowStartThreshold == 2000);
 	assert(ep.fCongestionWindow == 2000);
+
+	// the sequence guard uses modular sequence arithmetic rather than
+	// depending on where zero or the ISN happen to lie
+	Endpoint wrapped;
+	wrapped.fSendUnacknowledged = tcp_sequence(0xfffff000);
+	wrapped.fSendMax = tcp_sequence(0x1000);
+	wrapped.fEcnReactionSequence = tcp_sequence(0xfffff000);
+	wrapped.run(segment, &buffer, true);
+	assert(wrapped.fSlowStartThreshold == 4096);
+	assert(wrapped.fCongestionWindow == 4096);
 
 	// without negotiation nothing happens at all
 	Endpoint plain;
 	plain.fFlags = 0;
 	plain.fSendUnacknowledged = tcp_sequence(1000);
 	plain.fSendMax = tcp_sequence(20000);
-	plain.run(segment, &buffer);
+	plain.run(segment, &buffer, true);
 	assert(plain.fCongestionWindow == 16000);
 
 	// a small window is not increased by the reduction
@@ -140,7 +157,8 @@ main()
 	small.fCongestionWindow = 4000;
 	small.fSendUnacknowledged = tcp_sequence(1000);
 	small.fSendMax = tcp_sequence(30000);
-	small.run(segment, &buffer);
+	small.fEcnReactionSequence = tcp_sequence(1000);
+	small.run(segment, &buffer, true);
 	assert(small.fCongestionWindow == 4000);
 	assert(small.fSlowStartThreshold == 14500);
 

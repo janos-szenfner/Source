@@ -1771,6 +1771,10 @@ TCPEndpoint::_Spawn(TCPEndpoint* parent, tcp_segment_header& segment,
 		// the peer requests an ECN-capable connection (RFC 3168 6.1.1)
 		fFlags |= FLAG_ECN_NEGOTIATED;
 	}
+	segment.flags &= ~(TCP_FLAG_CONGESTION_NOTIFICATION_ECHO
+		| TCP_FLAG_CONGESTION_WINDOW_REDUCED);
+		// these bits negotiate ECN on a SYN; they are not a congestion
+		// indication or response for the connection that is being created
 
 	// send SYN+ACK
 	status_t status = _SendAcknowledge();
@@ -1881,10 +1885,15 @@ TCPEndpoint::_SynchronizeSentReceive(tcp_segment_header &segment,
 
 	if ((fFlags & FLAG_ECN_ENABLED) != 0
 		&& (segment.flags & TCP_FLAG_ACKNOWLEDGE) != 0
-		&& (segment.flags & TCP_FLAG_CONGESTION_NOTIFICATION_ECHO) != 0) {
+		&& (segment.flags & TCP_FLAG_CONGESTION_NOTIFICATION_ECHO) != 0
+		&& (segment.flags & TCP_FLAG_CONGESTION_WINDOW_REDUCED) == 0) {
 		// the SYN-ACK agrees to an ECN-capable connection (RFC 3168 6.1.1)
 		fFlags |= FLAG_ECN_NEGOTIATED;
 	}
+	segment.flags &= ~(TCP_FLAG_CONGESTION_NOTIFICATION_ECHO
+		| TCP_FLAG_CONGESTION_WINDOW_REDUCED);
+		// as on the passive side, these are negotiation bits on a SYN-ACK,
+		// not congestion signals for the connection that is being created
 
 	if (segment.flags & TCP_FLAG_ACKNOWLEDGE) {
 		_MarkEstablished();
@@ -1907,6 +1916,49 @@ TCPEndpoint::_SynchronizeSentReceive(tcp_segment_header &segment,
 }
 
 
+/*!	Processes ECN state for a segment whose sequence number has been
+	accepted. ECE is a congestion signal only when carried by a valid ACK;
+	CE and CWR belong to the receive direction and are valid on any accepted
+	segment.
+*/
+void
+TCPEndpoint::_ProcessECN(tcp_segment_header& segment, net_buffer* buffer,
+	bool validAcknowledge)
+{
+	if ((fFlags & FLAG_ECN_NEGOTIATED) == 0)
+		return;
+
+	// the peer acknowledges our congestion response: stop echoing
+	if ((segment.flags & TCP_FLAG_CONGESTION_WINDOW_REDUCED) != 0)
+		fFlags &= ~FLAG_ECN_ECHO;
+
+	if ((buffer->buffer_flags & NET_BUFFER_CONGESTION_EXPERIENCED) != 0) {
+		// data we received was marked by a congested router: echo the
+		// indication back to the sender until it answers with CWR
+		fFlags |= FLAG_ECN_ECHO;
+	}
+
+	if (!validAcknowledge
+		|| (segment.flags & TCP_FLAG_CONGESTION_NOTIFICATION_ECHO) == 0
+		|| fSendUnacknowledged < fEcnReactionSequence) {
+		return;
+	}
+
+	// the peer echoes congestion on data we sent: react like for a loss
+	// indication, but at most once per window of data -- the echo persists
+	// until our CWR, so without the guard every ACK would halve the window
+	// again
+	uint32 flightSize = (fSendMax - fSendUnacknowledged).Number();
+	fSlowStartThreshold = max_c(flightSize / 2, 2 * fSendMaxSegmentSize);
+	if (fCongestionWindow > fSlowStartThreshold)
+		fCongestionWindow = fSlowStartThreshold;
+	fEcnReactionSequence = fSendMax;
+	fFlags |= FLAG_ECN_CWR;
+	TRACE("Receive(): ECN congestion echo, window reduced to %"
+		B_PRIu32, fCongestionWindow);
+}
+
+
 int32
 TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 {
@@ -1921,35 +1973,6 @@ TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 
 	uint32 advertisedWindow = segment.AdvertisedWindow(fSendWindowShift);
 	size_t segmentLength = buffer->size;
-
-	if ((fFlags & FLAG_ECN_NEGOTIATED) != 0) {
-		// the peer acknowledges our congestion response: stop echoing
-		if ((segment.flags & TCP_FLAG_CONGESTION_WINDOW_REDUCED) != 0)
-			fFlags &= ~FLAG_ECN_ECHO;
-
-		if ((buffer->buffer_flags & NET_BUFFER_CONGESTION_EXPERIENCED) != 0) {
-			// data we received was marked by a congested router: echo the
-			// indication back to the sender until it answers with CWR
-			fFlags |= FLAG_ECN_ECHO;
-		}
-
-		if ((segment.flags & TCP_FLAG_CONGESTION_NOTIFICATION_ECHO) != 0
-			&& fSendUnacknowledged >= fEcnReactionSequence) {
-			// the peer echoes congestion on data we sent: react like for a
-			// loss indication, but at most once per window of data — the
-			// echo persists until our CWR, so without the guard every ACK
-			// would halve the window again
-			uint32 flightSize = (fSendMax - fSendUnacknowledged).Number();
-			fSlowStartThreshold = max_c(flightSize / 2,
-				2 * fSendMaxSegmentSize);
-			if (fCongestionWindow > fSlowStartThreshold)
-				fCongestionWindow = fSlowStartThreshold;
-			fEcnReactionSequence = fSendMax;
-			fFlags |= FLAG_ECN_CWR;
-			TRACE("Receive(): ECN congestion echo, window reduced to %"
-				B_PRIu32, fCongestionWindow);
-		}
-	}
 
 	// First, handle the most common case for uni-directional data transfer
 	// (known as header prediction - the segment must not change the window,
@@ -1966,6 +1989,7 @@ TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 			// this is a pure acknowledge segment - we're on the sending end
 			if (fSendUnacknowledged < segment.acknowledge
 				&& fSendMax >= segment.acknowledge) {
+				_ProcessECN(segment, buffer, true);
 				_Acknowledged(segment);
 				return DROP;
 			}
@@ -1973,6 +1997,7 @@ TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 			&& fReceiveQueue.IsContiguous()
 			&& fReceiveQueue.Free() >= segmentLength
 			&& (fFlags & FLAG_NO_RECEIVE) == 0) {
+			_ProcessECN(segment, buffer, true);
 			if (_AddData(segment, buffer))
 				_NotifyReader();
 
@@ -2066,6 +2091,13 @@ TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 		// received a SYN within the data stream
 		return DROP | RESET;
 	}
+
+	const bool validAcknowledge
+		= (segment.flags & TCP_FLAG_ACKNOWLEDGE) != 0
+			&& segment.acknowledge >= fSendUnacknowledged
+			&& fSendMax >= segment.acknowledge;
+	if ((segment.flags & TCP_FLAG_ACKNOWLEDGE) == 0 || validAcknowledge)
+		_ProcessECN(segment, buffer, validAcknowledge);
 
 	// TODO: Check this! Why do we advertize a window outside of what we should
 	// buffer?
@@ -2943,6 +2975,7 @@ TCPEndpoint::_PrepareSendPath(const sockaddr* peer)
 	fSendMax = fInitialSendSequence;
 	fSendUrgentOffset = fInitialSendSequence;
 	fRecover = fInitialSendSequence.Number();
+	fEcnReactionSequence = fInitialSendSequence;
 
 	// we are counting the SYN here
 	fSendQueue.SetInitialSequence(fSendNext + 1);
@@ -3118,10 +3151,9 @@ TCPEndpoint::_Retransmit()
 
 	fSendNext = fSendUnacknowledged;
 	if (fState == SYNCHRONIZE_SENT) {
-		if (fRetransmitInitialCount > 0)
-			fFlags &= ~FLAG_ECN_ENABLED;
+		fFlags &= ~FLAG_ECN_ENABLED;
 			// the first unanswered SYN may have been dropped by a middlebox
-			// that cannot cope with the ECN-setup flags — retry without
+			// that cannot cope with the ECN-setup flags -- retry without
 		if (_SendAcknowledge() == B_OK)
 			fRetransmitInitialCount++;
 		gStackModule->set_timer(&fRetransmitTimer, fRetransmitTimeout);

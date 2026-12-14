@@ -1593,7 +1593,7 @@ ipv6_send_routed_data(net_protocol* _protocol, struct net_route* route,
 		// ECN field set to ECT(0) (RFC 3168)
 	if (serviceType != 0) {
 		// fill in traffic class
-		flowinfo |= htonl(serviceType << 20);
+		flowinfo |= (uint32)serviceType << 20;
 	}
 	// set lower 28 bits
 	header->ip6_flow = htonl(flowinfo) & IPV6_FLOWINFO_MASK;

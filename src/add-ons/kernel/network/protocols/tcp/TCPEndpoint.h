@@ -102,6 +102,8 @@ private:
 			int32		_SegmentReceived(tcp_segment_header& segment,
 							net_buffer* buffer);
 			bool		_RetireForSynchronize(tcp_segment_header& segment);
+			void		_ProcessECN(tcp_segment_header& segment,
+							net_buffer* buffer, bool validAcknowledge);
 			int32		_Receive(tcp_segment_header& segment,
 							net_buffer* buffer);
 			void		_UpdateTimestamps(tcp_segment_header& segment,
