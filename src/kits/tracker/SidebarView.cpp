@@ -489,9 +489,15 @@ BSidebarView::_RebuildLocations()
 		if (entry.GetRef(&ref) != B_OK)
 			continue;
 
-		// only expose volumes mounted at the root level ("/" or "/Name");
-		// packagefs mounts such as /boot/system are implementation
-		// details, not user-facing locations
+		// network shares are user-facing locations wherever they are
+		// mounted (the Connect to server dialog mounts them under the
+		// home directory) - the same way Finder shows them under
+		// Locations on macOS
+		bool shared = volume.IsShared();
+
+		// only expose local volumes mounted at the root level ("/" or
+		// "/Name"); packagefs mounts such as /boot/system are
+		// implementation details, not user-facing locations
 		BPath volumePath(&ref);
 		if (volumePath.InitCheck() != B_OK)
 			continue;
@@ -503,7 +509,7 @@ BSidebarView::_RebuildLocations()
 			if (*p == '/')
 				slashes++;
 		}
-		if (slashes > 1)
+		if (slashes > 1 && !shared)
 			continue;
 
 		char name[B_FILE_NAME_LENGTH];
