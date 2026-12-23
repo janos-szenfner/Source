@@ -102,7 +102,7 @@ for architectureObject in [ MultiArchSubDirSetup ] {
 			WidgetAttributeText.cpp
 
 			:
-			be localestub shared translation
+			be localestub network shared translation
 			[ TargetLibstdc++ ] [ TargetLibsupc++ ]
 			[ MultiArchDefaultGristFiles libcolumnlistview.a ]
 			[ MultiArchDefaultGristFiles libshortcuts_shared.a ]
