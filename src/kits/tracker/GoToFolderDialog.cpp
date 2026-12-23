@@ -59,6 +59,7 @@ GoToFolderDialog::GoToFolderDialog(BMessenger target)
 	.End();
 
 	fPath->MakeFocus(true);
+	CenterOnScreen();
 }
 
 

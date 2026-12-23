@@ -1813,7 +1813,7 @@ BContainerWindow::AddMenus()
 
 	BMenuItem* connectItem = new BMenuItem(
 		B_TRANSLATE("Connect to server" B_UTF8_ELLIPSIS),
-		new BMessage(kConnectToServer), 'K', B_COMMAND_KEY);
+		new BMessage(kConnectToServer), 'M', B_COMMAND_KEY);
 	connectItem->SetTarget(be_app);
 	fGoMenu->AddItem(connectItem);
 	// pinned right after the Window menu rather than appended: the bar
