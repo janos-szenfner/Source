@@ -64,8 +64,7 @@ MountServerDialog::MountServerDialog()
 	BWindow(BRect(0, 0, 380, 0), B_TRANSLATE("Connect to server"),
 		B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_NOT_RESIZABLE
 			| B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
-	fMountPointAuto(true),
-	fSettingMountPoint(false)
+	fMountPointAuto(true)
 {
 	BMenu* protocolMenu = new BMenu(B_TRANSLATE("SMB/CIFS"));
 	protocolMenu->SetRadioMode(true);
@@ -165,9 +164,7 @@ MountServerDialog::_UpdateMountPoint()
 
 	BString share = fShare->Text();
 	if (share.Length() == 0) {
-		fSettingMountPoint = true;
 		fMountPoint->SetText("");
-		fSettingMountPoint = false;
 		return;
 	}
 
@@ -183,9 +180,7 @@ MountServerDialog::_UpdateMountPoint()
 
 	BString path;
 	path.SetToFormat("/boot/home/%s", name);
-	fSettingMountPoint = true;
 	fMountPoint->SetText(path.String());
-	fSettingMountPoint = false;
 }
 
 
@@ -349,7 +344,10 @@ MountServerDialog::MessageReceived(BMessage* message)
 		}
 
 		case kMsgMountPointEdited:
-			if (!fSettingMountPoint)
+			// modification messages are delivered asynchronously, so a
+			// programmatic SetText() cannot be told apart from user input
+			// with a flag - but only the user can have the field focused
+			if (fMountPoint->TextView()->IsFocus())
 				fMountPointAuto = false;
 			break;
 
