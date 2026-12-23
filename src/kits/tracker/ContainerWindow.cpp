@@ -70,6 +70,7 @@ All rights reserved.
 #include "Background.h"
 #include "BackgroundImage.h"
 #include "Commands.h"
+#include "GoToFolderDialog.h"
 #include "CountView.h"
 #include "DeskWindow.h"
 #include "DraggableContainerIcon.h"
@@ -1405,6 +1406,68 @@ BContainerWindow::MessageReceived(BMessage* message)
 			OpenParent();
 			break;
 
+		case kGoToStandardFolder:
+		{
+			int32 which;
+			if (message->FindInt32("which", &which) != B_OK)
+				break;
+
+			// Documents and Downloads are not system-managed locations,
+			// they are created in the home directory on demand, the way
+			// other platforms provide them pre-created
+			const char* leaf = NULL;
+			switch (which) {
+				case 0: leaf = "Documents"; break;
+				case 2: leaf = "Downloads"; break;
+			}
+
+			BPath path;
+			status_t status;
+			if (leaf != NULL) {
+				status = find_directory(B_USER_DIRECTORY, &path);
+				if (status == B_OK)
+					status = path.Append(leaf);
+			} else {
+				status = find_directory(which == 1 ? B_DESKTOP_DIRECTORY
+					: B_USER_DIRECTORY, &path);
+			}
+			if (status != B_OK)
+				break;
+
+			BEntry entry(path.Path());
+			if (entry.InitCheck() != B_OK)
+				break;
+			if (!entry.Exists()) {
+				if (leaf == NULL)
+					break;
+				if (create_directory(path.Path(), 0755) != B_OK)
+					break;
+			}
+
+			entry_ref ref;
+			if (get_ref_for_path(path.Path(), &ref) != B_OK)
+				break;
+
+			// same path OpenParent() takes: spatial mode turns this
+			// into a new window, single-window browsing navigates
+			// in place
+			BMessage switchMessage(kSwitchDirectory);
+			switchMessage.AddRef("refs", &ref);
+			MessageReceived(&switchMessage);
+			break;
+		}
+
+		case kGoToFolder:
+		{
+			// transient dialog; navigates this window through the
+			// messenger it is given, closes itself afterwards
+			GoToFolderDialog* dialog
+				= new(std::nothrow) GoToFolderDialog(BMessenger(this));
+			if (dialog != NULL)
+				dialog->Show();
+			break;
+		}
+
 		case kNewFolder:
 			PostMessage(message, PoseView());
 			break;
@@ -1718,9 +1781,38 @@ BContainerWindow::AddMenus()
 	AddWindowMenu(fWindowMenu);
 
 	fGoMenu = new BMenu(B_TRANSLATE("Go"));
+
+	// standard user folders, mirroring Finder on macOS; the items carry
+	// an index resolved to a path when invoked, so that missing
+	// folders can be created on demand
+	static const struct {
+		const char* label;
+		int32 which;
+		char shortcut;
+	} kStandardFolders[] = {
+		{ B_TRANSLATE_MARK("Documents"), 0, 'O' },
+		{ B_TRANSLATE_MARK("Desktop"), 1, 'D' },
+		{ B_TRANSLATE_MARK("Downloads"), 2, 'L' },
+		{ B_TRANSLATE_MARK("Home"), 3, 'H' },
+	};
+	for (uint32 i = 0; i < sizeof(kStandardFolders) / sizeof(kStandardFolders[0]);
+			i++) {
+		BMessage* message = new BMessage(kGoToStandardFolder);
+		message->AddInt32("which", kStandardFolders[i].which);
+		fGoMenu->AddItem(new BMenuItem(B_TRANSLATE_NOCOLLECT(kStandardFolders[i].label),
+			message, kStandardFolders[i].shortcut,
+			B_COMMAND_KEY | B_SHIFT_KEY));
+	}
+
+	fGoMenu->AddSeparatorItem();
+
+	fGoMenu->AddItem(new BMenuItem(
+		B_TRANSLATE("Go to folder" B_UTF8_ELLIPSIS),
+		new BMessage(kGoToFolder), 'G', B_COMMAND_KEY | B_SHIFT_KEY));
+
 	BMenuItem* connectItem = new BMenuItem(
 		B_TRANSLATE("Connect to server" B_UTF8_ELLIPSIS),
-		new BMessage(kConnectToServer));
+		new BMessage(kConnectToServer), 'M', B_COMMAND_KEY);
 	connectItem->SetTarget(be_app);
 	fGoMenu->AddItem(connectItem);
 	fMenuBar->AddItem(fGoMenu);

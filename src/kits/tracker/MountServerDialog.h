@@ -11,6 +11,7 @@
 #include <Window.h>
 
 
+class BMenuField;
 class BTextControl;
 
 
@@ -25,14 +26,16 @@ public:
 private:
 			void				_Mount();
 			void				_UpdateMountPoint();
+			void				_UpdateProtocol();
+			int32				_SelectedProtocol() const;
 
+			BMenuField*			fProtocol;
 			BTextControl*		fServer;
 			BTextControl*		fShare;
 			BTextControl*		fUser;
 			BTextControl*		fPassword;
 			BTextControl*		fMountPoint;
 			bool				fMountPointAuto;
-			bool				fSettingMountPoint;
 };
 
 } // namespace BPrivate
