@@ -168,7 +168,11 @@ add_cidr_address(BNetworkInterface& interface, const char* cidr)
 	interfaceAddress.SetAddress(address);
 	interfaceAddress.SetMask(BNetworkAddress((const sockaddr&)maskStorage));
 
-	status_t status = interface.AddAddress(interfaceAddress);
+	// use B_SOCKET_SET_ALIAS rather than adding a new alias: a freshly
+	// created tun interface already carries an empty slot for the family,
+	// and routes through the interface are tied to that first address --
+	// appending would leave the slot the routes bind to empty
+	status_t status = interface.SetAddress(interfaceAddress);
 	if (status != B_OK) {
 		fprintf(stderr, "wireguard_client: could not assign %s to %s: %s\n",
 			cidr, interface.Name(), strerror(status));
@@ -312,9 +316,14 @@ configure_peer_routes(BNetworkInterface& interface, const char* path)
 
 			BNetworkRoute route;
 			route.SetDestination(network.SockAddr());
-			route.SetMask(mask.SockAddr());
+			if (!isHost)
+				route.SetMask(mask.SockAddr());
+				// add_route() refuses a mask combined with RTF_HOST
 			route.SetFlags(RTF_STATIC | (isHost ? RTF_HOST : 0));
 			status_t status = interface.AddRoute(route);
+			if (status == B_FILE_EXISTS)
+				status = B_OK;
+				// the interface's own network route can already exist
 			if (status != B_OK) {
 				fprintf(stderr, "wireguard_client: could not route %s "
 					"through %s: %s\n", entry, interface.Name(),
