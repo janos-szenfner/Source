@@ -178,8 +178,12 @@ BSidebarView::BSidebarView()
 	fContextMenu(NULL),
 	fInitStatus(B_OK),
 	fNavigating(false),
+	fDragCandidate(-1),
+	fDropTarget(-1),
+	fDropAfter(false),
 	fMouseDownIndex(-1),
-	fMouseDownButtons(0)
+	fMouseDownButtons(0),
+	fMouseInFlight(false)
 {
 	SetViewColor(ui_color(B_PANEL_BACKGROUND_COLOR));
 	SetLowColor(ui_color(B_LIST_BACKGROUND_COLOR));
@@ -293,9 +297,18 @@ BSidebarView::MouseDown(BPoint where)
 			// suppressed forever after
 			fMouseDownIndex = -1;
 			fMouseDownButtons = 0;
+			fMouseInFlight = false;
 			return;
 		}
 	}
+
+	SidebarItem* item = index >= 0
+		? dynamic_cast<SidebarItem*>(ItemAt(index)) : NULL;
+	if ((buttons & B_PRIMARY_MOUSE_BUTTON) != 0 && item != NULL
+		&& item->IsFavorite() && !item->IsHeader())
+		fDragCandidate = index;
+	else
+		fDragCandidate = -1;
 
 	// selection changes caused by this press must not navigate yet:
 	// a click only navigates when it ends as a click, not a drag or
@@ -303,25 +316,109 @@ BSidebarView::MouseDown(BPoint where)
 	// a completed primary-button click may navigate in MouseUp()
 	fMouseDownIndex = index;
 	fMouseDownButtons = buttons;
+	// every press is in flight until the button comes back up, even one
+	// that lands on empty space below the items: BListView tracks those
+	// too, and a release over an item must not count as a click on it
+	fMouseInFlight = true;
 	BListView::MouseDown(where);
+}
+
+
+void
+BSidebarView::MouseMoved(BPoint where, uint32 transit,
+	const BMessage* dragMessage)
+{
+	if (fDragCandidate >= 0) {
+		int32 buttons = 0;
+		if (Window() != NULL && Window()->CurrentMessage() != NULL)
+			Window()->CurrentMessage()->FindInt32("buttons", &buttons);
+
+		if ((buttons & B_PRIMARY_MOUSE_BUTTON) == 0) {
+			// button released without MouseUp reaching us (e.g. the
+			// pointer left the view); cancel any pending drag
+			_ResetDragState();
+			fMouseDownIndex = -1;
+			fMouseDownButtons = 0;
+			fMouseInFlight = false;
+		} else {
+			int32 target = IndexOf(where);
+			// the lower half of an item means "insert after it": that is
+			// the only way to express the last position, since no item
+			// follows the last favourite inside the section
+			bool after = false;
+			if (target >= 0) {
+				BRect frame = ItemFrame(target);
+				after = where.y >= frame.top + frame.Height() / 2;
+				// the Locations header only accepts insert-before
+				// drops: a marker below it would lie inside the
+				// Locations section, where the favourite cannot land
+				SidebarItem* targetItem = dynamic_cast<SidebarItem*>(
+					ItemAt(target));
+				if (targetItem != NULL && targetItem->IsHeader())
+					after = false;
+			}
+			bool valid = _IsValidDropTarget(target);
+			if ((target != fDropTarget || after != fDropAfter) && valid) {
+				fDropTarget = target;
+				fDropAfter = after;
+				Invalidate();
+			} else if ((!valid || target < 0) && fDropTarget >= 0) {
+				fDropTarget = -1;
+				fDropAfter = false;
+				Invalidate();
+			}
+		}
+	}
+	BListView::MouseMoved(where, transit, dragMessage);
 }
 
 
 void
 BSidebarView::MouseUp(BPoint where)
 {
-	int32 index = IndexOf(where);
-	if (index >= 0 && index == fMouseDownIndex
-		&& (fMouseDownButtons & B_PRIMARY_MOUSE_BUTTON) != 0) {
-		SidebarItem* item = dynamic_cast<SidebarItem*>(ItemAt(index));
-		if (item != NULL && !item->IsHeader() && item->HasRef()) {
-			// a completed click: the press selected nothing yet if
-			// the item already was selected, so navigate from here
-			// rather than relying on SelectionChanged alone
-			fNavigating = true;
-			Select(index);
-			fNavigating = false;
-			_NavigateTo(*item->Ref());
+	bool reordered = false;
+	int32 movedToIndex = -1;
+	if (fDragCandidate >= 0) {
+		int32 target = IndexOf(where);
+		if (_IsValidDropTarget(target)) {
+			// the insert-after decision is made here, from where the
+			// button was released, not from cached MouseMoved state: a
+			// plain click can carry enough pointer jitter to have set
+			// the cached state, and it must still navigate
+			bool after = false;
+			BRect frame = ItemFrame(target);
+			after = where.y >= frame.top + frame.Height() / 2;
+			SidebarItem* targetItem = dynamic_cast<SidebarItem*>(
+				ItemAt(target));
+			if (targetItem != NULL && targetItem->IsHeader())
+				after = false;
+			if (after)
+				target++;
+			// inserting before the dragged item or right after it
+			// leaves the list unchanged, so neither is a reorder: the
+			// gesture is a click and the navigation below must run
+			if (target != fDragCandidate && target != fDragCandidate + 1) {
+				movedToIndex = _MoveFavorite(fDragCandidate, target);
+				reordered = movedToIndex >= 0;
+			}
+		}
+		_ResetDragState();
+	}
+
+	if (!reordered) {
+		int32 index = IndexOf(where);
+		if (index >= 0 && index == fMouseDownIndex
+			&& (fMouseDownButtons & B_PRIMARY_MOUSE_BUTTON) != 0) {
+			SidebarItem* item = dynamic_cast<SidebarItem*>(ItemAt(index));
+			if (item != NULL && !item->IsHeader() && item->HasRef()) {
+				// a completed click: the press selected nothing yet if
+				// the item already was selected, so navigate from here
+				// rather than relying on SelectionChanged alone
+				fNavigating = true;
+				Select(index);
+				fNavigating = false;
+				_NavigateTo(*item->Ref());
+			}
 		}
 	}
 
@@ -332,8 +429,17 @@ BSidebarView::MouseUp(BPoint where)
 	// says must never navigate. only after the base call is the press
 	// really over
 	BListView::MouseUp(where);
+	if (movedToIndex >= 0) {
+		// the base-class MouseUp selects whatever row the pointer was
+		// released over, but the row the user moved is the one they
+		// mean: keep it highlighted after the reorder
+		fNavigating = true;
+		Select(movedToIndex);
+		fNavigating = false;
+	}
 	fMouseDownIndex = -1;
 	fMouseDownButtons = 0;
+	fMouseInFlight = false;
 }
 
 
@@ -341,6 +447,39 @@ void
 BSidebarView::Draw(BRect updateRect)
 {
 	BListView::Draw(updateRect);
+
+	// insertion marker while reordering favorites: the top edge of the
+	// target for insert-before, the bottom one for insert-after
+	if (fDropTarget >= 0 && fDropTarget < CountItems()) {
+		BListItem* item = ItemAt(fDropTarget);
+		if (item != NULL) {
+			BRect frame = ItemFrame(fDropTarget);
+			float y = fDropAfter ? frame.bottom : frame.top;
+			SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
+			StrokeLine(BPoint(frame.left + kEntryIndent, y),
+				BPoint(frame.right - 4.0f, y));
+			StrokeLine(BPoint(frame.left + kEntryIndent, y + 1.0f),
+				BPoint(frame.right - 4.0f, y + 1.0f));
+		}
+	}
+}
+
+
+bool
+BSidebarView::_IsValidDropTarget(int32 index) const
+{
+	if (index < 0)
+		return false;
+	SidebarItem* item = dynamic_cast<SidebarItem*>(ItemAt(index));
+	if (item == NULL)
+		return false;
+	// the Locations header accepts drops with insert-before semantics:
+	// that is the end of the Favourites section, and combined with the
+	// lower-half insert-after rule every position stays reachable
+	if (item->IsHeader())
+		return item->Label() == "Locations";
+	// reordering is only meaningful inside the Favourites section
+	return item->IsFavorite();
 }
 
 
@@ -348,9 +487,9 @@ static BString
 _RefKey(const entry_ref& ref)
 {
 	// a flat string key for comparing two entry_refs by value: the
-	// fields that identify the entry, concatenated. entry_ref's own
-	// operator== is no use here because the comparison must survive
-	// the reload that replaces every item in the list.
+	// fields that identify the entry, concatenated. the key outlives
+	// the reload that replaces every item in the list, so comparisons
+	// against a key saved before the reload stay meaningful.
 	BString key;
 	key.SetToFormat("%" B_PRIdDEV ":%" B_PRIdINO ":", ref.device,
 		ref.directory);
@@ -375,7 +514,95 @@ _ItemKey(const SidebarItem* item)
 }
 
 
+int32
+BSidebarView::_MoveFavorite(int32 fromIndex, int32 toIndex)
+{
+	if (fromIndex == toIndex)
+		return -1;
 
+	SidebarItem* moved = dynamic_cast<SidebarItem*>(ItemAt(fromIndex));
+	if (moved == NULL || !moved->IsFavorite() || moved->IsHeader())
+		return -1;
+	BString movedKey = _ItemKey(moved);
+	if (movedKey.IsEmpty())
+		return -1;
+
+	_ReloadFavoritesFromDisk();
+
+	// find the favourite again after the reload. the section bounds are
+	// recomputed against the reloaded list: the drop index from before
+	// the reload means nothing if another window changed the list in
+	// the meantime
+	int32 currentIndex = -1;
+	int32 sectionStart = -1;
+	int32 sectionEnd = CountItems();
+	for (int32 i = 0; i < CountItems(); i++) {
+		SidebarItem* item = dynamic_cast<SidebarItem*>(ItemAt(i));
+		if (item == NULL)
+			continue;
+		if (item->IsHeader() && item->Label() == "Favourites")
+			sectionStart = i;
+		if (item->IsHeader() && item->Label() == "Locations"
+			&& sectionEnd == CountItems()) {
+			sectionEnd = i;
+		}
+		if (item->IsFavorite() && !item->IsHeader()
+			&& _ItemKey(item) == movedKey && currentIndex < 0)
+			currentIndex = i;
+	}
+	if (currentIndex < 0)
+		return -1;
+
+	// clamp the target into the favourites section of the reloaded list
+	if (toIndex <= sectionStart)
+		toIndex = sectionStart + 1;
+	if (toIndex > sectionEnd)
+		toIndex = sectionEnd;
+
+	// the insertion marker draws at the top edge of the drop target,
+	// meaning "insert before this item". removing the dragged item first
+	// shifts every later index down by one, so a downward move must
+	// insert one earlier to land where the marker promised
+	int32 insertAt = toIndex;
+	if (currentIndex < toIndex)
+		insertAt = toIndex - 1;
+
+	int32 result = -1;
+	fNavigating = true;
+	BListItem* item = RemoveItem(currentIndex);
+	if (item != NULL) {
+		if (!AddItem(item, insertAt)) {
+			// never drop the favourite: put it back where it was and
+			// leave the persisted list alone. after the removal the
+			// row it came from is currentIndex still, since every row
+			// above it kept its place
+			if (!AddItem(item, currentIndex) && !AddItem(item)) {
+				// no place left for it: deleting is better than
+				// leaking the item
+				delete item;
+			}
+		} else {
+			Select(insertAt);
+			result = insertAt;
+		}
+	}
+	fNavigating = false;
+	_SaveFavorites();
+	Invalidate();
+	return result;
+}
+
+
+void
+BSidebarView::_ResetDragState()
+{
+	bool hadTarget = fDropTarget >= 0;
+	fDragCandidate = -1;
+	fDropTarget = -1;
+	fDropAfter = false;
+	if (hadTarget)
+		Invalidate();
+}
 
 
 void
@@ -390,7 +617,7 @@ BSidebarView::SelectionChanged()
 	// beginning of a click, a drag, or a menu invocation -- none of
 	// them a decision to navigate. keyboard-driven selection has no
 	// press in flight and still navigates immediately.
-	if (fMouseDownIndex >= 0)
+	if (fMouseInFlight)
 		return;
 
 	int32 index = CurrentSelection();
