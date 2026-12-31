@@ -12,6 +12,7 @@
 
 
 class BButton;
+class BMenuField;
 class BTextControl;
 
 
@@ -26,8 +27,11 @@ public:
 private:
 			void				_Mount();
 			void				_UpdateMountPoint();
+			void				_UpdateProtocol();
+			int32				_SelectedProtocol() const;
 
 			BButton*			fMountButton;
+			BMenuField*			fProtocol;
 			BTextControl*		fServer;
 			BTextControl*		fShare;
 			BTextControl*		fUser;
