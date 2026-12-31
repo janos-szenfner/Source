@@ -65,6 +65,8 @@ public:
 	virtual	void				DetachedFromWindow();
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				MouseDown(BPoint where);
+	virtual	void				MouseMoved(BPoint where, uint32 transit,
+									const BMessage* dragMessage);
 	virtual	void				MouseUp(BPoint where);
 	virtual	void				Draw(BRect updateRect);
 	virtual	void				SelectionChanged();
@@ -84,6 +86,9 @@ private:
 			status_t			_SaveFavorites() const;
 			void				_NavigateTo(const entry_ref& ref);
 			void				_ValidateFavorites();
+			bool				_IsValidDropTarget(int32 index) const;
+			void				_MoveFavorite(int32 fromIndex, int32 toIndex);
+			void				_ResetDragState();
 	static	BBitmap*			_IconForRef(const entry_ref& ref);
 	static	BBitmap*			_IconForPath(const char* path);
 
@@ -91,6 +96,8 @@ private:
 			BPopUpMenu*			fContextMenu;
 			status_t			fInitStatus;
 			bool				fNavigating;
+			int32				fDragCandidate;
+			int32				fDropTarget;
 			int32				fMouseDownIndex;
 			int32				fMouseDownButtons;
 };
