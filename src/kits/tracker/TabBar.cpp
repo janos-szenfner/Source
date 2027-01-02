@@ -30,7 +30,9 @@ BTabBar::BTabBar()
 	fTabs(NULL),
 	fTabCount(0),
 	fTabCapacity(0),
-	fCurrent(-1)
+	fCurrent(-1),
+	fScrollOffset(0.0f),
+	fScrollCurrentIntoView(false)
 {
 	SetViewColor(ui_color(B_PANEL_BACKGROUND_COLOR));
 	SetLowColor(ui_color(B_PANEL_BACKGROUND_COLOR));
@@ -105,6 +107,8 @@ BTabBar::AddTab(const char* title)
 
 	fTabs[fTabCount].title = title != NULL ? title : "";
 	fTabCount++;
+	fScrollCurrentIntoView = true;
+		// the new tab is about to become the current one; make room
 	_UpdateVisibility();
 	Invalidate();
 }
@@ -165,6 +169,7 @@ BTabBar::SetCurrentTab(int32 index)
 	if (index == fCurrent)
 		return;
 	fCurrent = index;
+	fScrollCurrentIntoView = true;
 	Invalidate();
 }
 
@@ -206,16 +211,61 @@ BTabBar::_Layout()
 				x + tabWidth - 4.0f, (height + kCloseBoxSize) / 2.0f);
 		} else {
 			// too narrow for a usable close box; an invalid frame can
-			// never be hit and the box is not drawn. note: the plain
-			// BRect() constructor leaves the coordinates uninitialized
+			// never be hit and the box is not drawn. ctrl+shift+w (the
+			// Close tab menu item) still closes it, so the tab is never
+			// stuck open
 			fTabs[i].closeFrame = BRect(0, 0, -1, -1);
 		}
 		x += tabWidth + kTabSpacing;
 	}
 
+	// when the width floor pushes the strip past the bar it scrolls
+	// instead of dropping the trailing tabs out of reach: the wheel
+	// moves the window over the strip, and activating a tab scrolls it
+	// back into view. the offset is how far the strip is shifted left.
+	float stripEnd = x - kTabSpacing;
+		// end of the last tab; x carries one spacing too many
+	float visibleLeft = 4.0f;
+	float visibleRight = width - plusReserve - 4.0f;
+	if (visibleRight < visibleLeft)
+		visibleRight = visibleLeft;
+
+	float maxOffset = stripEnd - visibleRight;
+	if (maxOffset < 0.0f)
+		maxOffset = 0.0f;
+	if (fScrollOffset > maxOffset)
+		fScrollOffset = maxOffset;
+	if (fScrollOffset < 0.0f)
+		fScrollOffset = 0.0f;
+
+	if (fScrollCurrentIntoView && fCurrent >= 0 && fCurrent < fTabCount) {
+		// only when a tab was just activated or the strip changed:
+		// re-centering on every redraw would undo the user's own wheel
+		// scrolling before it ever became visible. the frames are still
+		// unshifted base positions here.
+		fScrollCurrentIntoView = false;
+		BRect current = fTabs[fCurrent].frame;
+		if (current.right - fScrollOffset > visibleRight)
+			fScrollOffset = current.right - visibleRight;
+		if (current.left - fScrollOffset < visibleLeft)
+			fScrollOffset = current.left - visibleLeft;
+		if (fScrollOffset > maxOffset)
+			fScrollOffset = maxOffset;
+		if (fScrollOffset < 0.0f)
+			fScrollOffset = 0.0f;
+	}
+
+	if (fScrollOffset != 0.0f) {
+		for (int32 i = 0; i < fTabCount; i++) {
+			fTabs[i].frame.OffsetBy(-fScrollOffset, 0.0f);
+			if (fTabs[i].closeFrame.IsValid())
+				fTabs[i].closeFrame.OffsetBy(-fScrollOffset, 0.0f);
+		}
+	}
+
 	// pin the new-tab button inside the visible area even if rounding
 	// or the width floor pushed the tabs past the reserved space
-	float plusLeft = x + 2.0f;
+	float plusLeft = x - fScrollOffset + 2.0f;
 	float plusMaxLeft = width - kPlusSize - 4.0f;
 	if (plusLeft > plusMaxLeft)
 		plusLeft = plusMaxLeft;
@@ -320,6 +370,29 @@ BTabBar::Draw(BRect updateRect)
 	float arm = 4.0f;
 	StrokeLine(BPoint(cx - arm, cy), BPoint(cx + arm, cy));
 	StrokeLine(BPoint(cx, cy - arm), BPoint(cx, cy + arm));
+}
+
+
+void
+BTabBar::MessageReceived(BMessage* message)
+{
+	if (message->what == B_MOUSE_WHEEL_CHANGED) {
+		float deltaX = 0.0f;
+		float deltaY = 0.0f;
+		message->FindFloat("be:wheel_delta_x", &deltaX);
+		message->FindFloat("be:wheel_delta_y", &deltaY);
+		// horizontal wheels scroll directly; vertical wheels scroll too,
+		// since most mice only have those. one notch is a notch of tabs,
+		// not pixels, so the motion is usable at any tab width
+		float delta = deltaX != 0.0f ? deltaX : deltaY;
+		if (delta != 0.0f) {
+			fScrollOffset += delta * 3.0f * (kTabFloorWidth + kTabSpacing);
+			Invalidate();
+				// the clamping happens in _Layout() during the redraw
+			return;
+		}
+	}
+	BView::MessageReceived(message);
 }
 
 

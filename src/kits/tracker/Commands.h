@@ -137,6 +137,7 @@ const uint32 kShowNavigatorChanged = 'Snvc';
 const uint32 kShowSidebarChanged = 'Ssbc';
 const uint32 kShowZebraStripesChanged = 'Szsc';
 const uint32 kNewTab = 'NTab';
+const uint32 kCloseTab = 'CTab';
 const uint32 kShowSelectionWhenInactiveChanged = 'Sswi';
 const uint32 kTransparentSelectionChanged = 'Trse';
 const uint32 kSortFolderNamesFirstChanged = 'Sfnf';

@@ -1776,6 +1776,11 @@ BContainerWindow::MessageReceived(BMessage* message)
 			_NewTab();
 			break;
 
+		case kCloseTab:
+			if (fTabBar != NULL)
+				_CloseTab(fCurrentTabIndex);
+			break;
+
 		case kMsgTabCloseRequested:
 		{
 			int32 index = -1;
@@ -2015,6 +2020,11 @@ BContainerWindow::AddFileMenu(BMenu* menu)
 		// ctrl+n, mirroring the macOS Finder "New Tab" shortcut
 		menu->AddItem(new BMenuItem(B_TRANSLATE("New tab"),
 			new BMessage(kNewTab), 'N', B_CONTROL_KEY));
+		// ctrl+shift+w, since ctrl+w already closes the window: this is
+		// also the only way to close a tab too narrow to carry its close
+		// box, so it stays available no matter how small tabs get
+		menu->AddItem(new BMenuItem(B_TRANSLATE("Close tab"),
+			new BMessage(kCloseTab), 'W', B_CONTROL_KEY | B_SHIFT_KEY));
 	}
 	menu->AddSeparatorItem();
 

@@ -23,8 +23,9 @@ const uint32 kMsgTabNewRequested = 'TBnw';
 
 // A horizontal tab bar for folder windows, modeled on the macOS
 // Finder: one row of tabs, a "+" button on the right, close buttons
-// on hover-capable tabs. Supports any number of tabs; tabs shrink
-// to fit and truncate their labels.
+// on hover-capable tabs. Tabs shrink to a floor width and truncate
+// their labels; past that the strip scrolls, so every tab stays
+// reachable no matter how many are open.
 class BTabBar : public BView {
 public:
 								BTabBar();
@@ -33,6 +34,7 @@ public:
 	virtual	void				AttachedToWindow();
 	virtual	void				Draw(BRect updateRect);
 	virtual	void				MouseDown(BPoint where);
+	virtual	void				MessageReceived(BMessage* message);
 	virtual	BSize				MinSize();
 	virtual	BSize				PreferredSize();
 	virtual	BSize				MaxSize();
@@ -64,6 +66,8 @@ private:
 			int32				fTabCapacity;
 			int32				fCurrent;
 			BRect				fPlusFrame;
+			float				fScrollOffset;
+			bool				fScrollCurrentIntoView;
 };
 
 } // namespace BPrivate
