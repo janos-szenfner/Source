@@ -2518,13 +2518,15 @@ TCPEndpoint::_Receive(tcp_segment_header& segment, net_buffer* buffer)
 						// be judged against the pre-timeout sequence, not the
 						// stale post-retransmission one
 						fEcnReactionSequence = fFRTOEcnReactionPrevious;
-						// the CWR is restored with it: it is the signal for
-						// the very reduction this revert undoes, so keeping it
-						// would tell the peer we reduced when we did not, and
-						// it would stop echoing marks nobody answered
-						if (fFRTOEcnCwrPrevious)
-							fFlags |= FLAG_ECN_CWR;
-						else
+						// the CWR is not restored with it: the F-RTO probe
+						// was new data, and _PrepareAndSend() already attached
+						// the CWR to it for any echo owed before the timeout,
+						// so setting the flag again here would answer the same
+						// echo twice - a second CWR can clear the peer's echo
+						// for a newer mark nobody reacted to. only make sure
+						// the flag is not left set when nothing was owed even
+						// before the timeout
+						if (!fFRTOEcnCwrPrevious)
 							fFlags &= ~FLAG_ECN_CWR;
 						spuriousRTO = true;
 						TRACE("Receive(): spurious retransmission timeout detected");
